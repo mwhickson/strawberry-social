@@ -149,6 +149,7 @@ llm:
   context_window: 4096
   temperature: 0.7
   top_p: 0.9
+  max_tokens: 2048
 
 ui:
   theme: dark
@@ -163,6 +164,7 @@ ui:
 * **llm.api_base_url**: Base URL for your local OpenAI-compatible inference server.
 * **llm.default_model**: Model designation header string forwarded to the backend.
 * **llm.context_window**: Maximum token window length considered for context generation.
+* **llm.max_tokens**: Maximum number of tokens generated in each reply (default: `2048`; capped by `context_window`).
 * **ui.theme**: Interface color scheme (`dark` or `light`).
 * **ui.stream_responses**: TODO: Toggles streaming responses from the LLM backend.
 

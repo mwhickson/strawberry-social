@@ -9,6 +9,7 @@ llm:
   context_window: 4096
   temperature: 0.7
   top_p: 0.9
+  max_tokens: 2048
 ui:
   theme: dark
   stream_responses: false

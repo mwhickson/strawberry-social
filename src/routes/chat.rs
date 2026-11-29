@@ -436,7 +436,7 @@ async fn send_message(
         messages: llm_messages,
         temperature: generation.temperature,
         top_p: generation.top_p,
-        max_tokens: std::cmp::min(512, generation.context_window),
+        max_tokens: std::cmp::min(generation.max_tokens, generation.context_window),
         stream: false,
     };
 

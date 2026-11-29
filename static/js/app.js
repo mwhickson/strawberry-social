@@ -152,6 +152,7 @@ async function loadConfig() {
         $("#context-window").value = state.config.context_window ?? 4096;
         $("#temperature").value = Number(state.config.temperature ?? 0.7).toFixed(2);
         $("#top-p").value = Number(state.config.top_p ?? 0.9).toFixed(2);
+        $("#max-tokens").value = state.config.max_tokens ?? 2048;
     } catch (error) { console.error("Failed to load settings:", error); }
 }
 
@@ -859,7 +860,8 @@ async function saveGenerationSettings(event) {
     const payload = {
         context_window: Number($("#context-window").value),
         temperature: Number($("#temperature").value),
-        top_p: Number($("#top-p").value)
+        top_p: Number($("#top-p").value),
+        max_tokens: Number($("#max-tokens").value)
     };
     const status = $("#generation-settings-status");
     status.textContent = "Saving…";

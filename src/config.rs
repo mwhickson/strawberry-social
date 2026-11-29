@@ -24,6 +24,8 @@ pub struct LlmConfig {
     pub context_window: usize,
     pub temperature: f32,
     pub top_p: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: usize,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -31,6 +33,11 @@ pub struct GenerationSettings {
     pub context_window: usize,
     pub temperature: f32,
     pub top_p: f32,
+    pub max_tokens: usize,
+}
+
+fn default_max_tokens() -> usize {
+    2048
 }
 
 impl From<&LlmConfig> for GenerationSettings {
@@ -39,6 +46,7 @@ impl From<&LlmConfig> for GenerationSettings {
             context_window: config.context_window,
             temperature: config.temperature,
             top_p: config.top_p,
+            max_tokens: config.max_tokens,
         }
     }
 }
@@ -64,6 +72,7 @@ impl Default for AppConfig {
                 context_window: 4096,
                 temperature: 0.7,
                 top_p: 0.9,
+                max_tokens: default_max_tokens(),
             },
             ui: UiConfig {
                 theme: "dark".to_string(),
