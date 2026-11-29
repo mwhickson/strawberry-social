@@ -21,6 +21,8 @@ mod config;
 mod db;
 mod llm;
 mod routes;
+#[cfg(test)]
+mod test_support;
 
 use config::AppConfig;
 

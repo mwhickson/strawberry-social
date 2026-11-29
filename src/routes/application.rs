@@ -45,3 +45,68 @@ async fn shutdown(
         }),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        assert_status, loopback_connect_info, response_json, test_app, test_state,
+    };
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use tower::ServiceExt;
+
+    fn shutdown_request(peer: axum::extract::ConnectInfo<SocketAddr>) -> Request<Body> {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/application/shutdown")
+            .extension(peer)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_loopback_only_and_single_use() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        let response = app
+            .clone()
+            .oneshot(shutdown_request(loopback_connect_info(
+                1234,
+                [127, 0, 0, 1],
+            )))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::ACCEPTED).await;
+        let body = response_json(response).await;
+        assert_eq!(body["detail"], "Strawberry Social is closing.");
+
+        let response = app
+            .clone()
+            .oneshot(shutdown_request(loopback_connect_info(
+                1234,
+                [127, 0, 0, 1],
+            )))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::SERVICE_UNAVAILABLE).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_non_loopback_peers() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        let response = app
+            .oneshot(shutdown_request(loopback_connect_info(
+                1234,
+                [192, 0, 2, 1],
+            )))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::FORBIDDEN).await;
+    }
+}

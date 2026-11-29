@@ -75,3 +75,108 @@ async fn update_generation(
         "max_tokens": generation.max_tokens,
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_status, json_request, response_json, test_app, test_state};
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn get_config_returns_effective_settings() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+
+        assert_eq!(body["api_base_url"], "http://127.0.0.1:1234/v1");
+        assert_eq!(body["theme"], "dark");
+        assert_eq!(body["context_window"], 4096);
+        assert_eq!(body["max_tokens"], 2048);
+    }
+
+    #[tokio::test]
+    async fn valid_generation_update_persists_and_updates_state() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state.clone());
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/config/generation",
+                json!({
+                    "context_window": 8192,
+                    "temperature": 0.4,
+                    "top_p": 0.85,
+                    "max_tokens": 1024
+                }),
+            ))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["context_window"], 8192);
+        assert_eq!(body["max_tokens"], 1024);
+
+        {
+            let generation = *state.generation.read().await;
+            assert_eq!(generation.context_window, 8192);
+            assert_eq!(generation.temperature, 0.4);
+            assert_eq!(generation.top_p, 0.85);
+            assert_eq!(generation.max_tokens, 1024);
+        }
+
+        let saved = crate::config::AppConfig::load_or_create(temp.path().join("config.yaml"))
+            .expect("saved config");
+        assert_eq!(saved.llm.context_window, 8192);
+        assert_eq!(saved.llm.temperature, 0.4);
+        assert_eq!(saved.llm.top_p, 0.85);
+        assert_eq!(saved.llm.max_tokens, 1024);
+    }
+
+    #[tokio::test]
+    async fn invalid_generation_updates_are_rejected_without_writing() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let config_path = temp.path().join("config.yaml");
+        fs::write(&config_path, "unchanged sentinel").expect("write sentinel");
+        let app = test_app(state.clone());
+
+        let invalid_payloads = [
+            json!({"context_window": 257, "temperature": 0.7, "top_p": 0.9, "max_tokens": 100}),
+            json!({"context_window": 256, "temperature": 2.1, "top_p": 0.9, "max_tokens": 100}),
+            json!({"context_window": 256, "temperature": 0.7, "top_p": 0.0, "max_tokens": 100}),
+            json!({"context_window": 256, "temperature": 0.7, "top_p": 0.9, "max_tokens": 0}),
+        ];
+
+        for payload in invalid_payloads {
+            let response = app
+                .clone()
+                .oneshot(json_request(Method::PUT, "/api/config/generation", payload))
+                .await
+                .unwrap();
+            assert_status(response, StatusCode::BAD_REQUEST).await;
+        }
+
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read sentinel"),
+            "unchanged sentinel"
+        );
+        assert_eq!(state.generation.read().await.context_window, 4096);
+    }
+}

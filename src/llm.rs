@@ -46,3 +46,79 @@ impl LlmClient {
         req_builder.send().await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{request_body, spawn_llm_stub};
+    use serde_json::json;
+
+    fn request() -> ChatCompletionRequest {
+        ChatCompletionRequest {
+            model: "local-model".into(),
+            messages: vec![
+                ChatMessagePayload {
+                    role: "system".into(),
+                    content: "Stay in character".into(),
+                },
+                ChatMessagePayload {
+                    role: "user".into(),
+                    content: "Hello".into(),
+                },
+            ],
+            temperature: 0.6,
+            top_p: 0.9,
+            max_tokens: 128,
+            stream: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn posts_completion_to_configured_base_url() {
+        let (base_url, server) = spawn_llm_stub(
+            r#"{"choices":[{"message":{"role":"assistant","content":"Hi there"}}]}"#,
+        )
+        .await;
+        let client = LlmClient::new(base_url, "not-needed".into());
+
+        let response = client
+            .send_chat_completion(&request())
+            .await
+            .expect("send completion")
+            .json::<serde_json::Value>()
+            .await
+            .expect("parse response");
+        assert_eq!(response["choices"][0]["message"]["content"], "Hi there");
+
+        let raw_request = server.await.expect("stub task");
+        assert!(raw_request.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert!(!raw_request.to_ascii_lowercase().contains("authorization:"));
+
+        let body = request_body(&raw_request);
+        assert_eq!(body["model"], "local-model");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["content"], "Hello");
+        assert_eq!(body["temperature"], json!(0.6));
+        assert_eq!(body["top_p"], json!(0.9));
+        assert_eq!(body["max_tokens"], 128);
+        assert_eq!(body["stream"], false);
+    }
+
+    #[tokio::test]
+    async fn sends_bearer_token_when_api_key_is_configured() {
+        let (base_url, server) =
+            spawn_llm_stub(r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#)
+                .await;
+        let client = LlmClient::new(base_url, "secret-key".into());
+
+        client
+            .send_chat_completion(&request())
+            .await
+            .expect("send completion");
+
+        let raw_request = server.await.expect("stub task");
+        assert!(raw_request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret-key"));
+    }
+}

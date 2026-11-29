@@ -303,10 +303,147 @@ mod tests {
 
         assert!(msg_id1 > 0);
         assert!(msg_id2 > 0);
+        assert!(msg_id2 > msg_id1);
 
         let messages = db
             .get_messages(session_id)
             .expect("Failed to retrieve messages");
         assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "Hello there!");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, "Greetings!");
+
+        db.delete_session(session_id).expect("delete session");
+        assert!(db.get_sessions().expect("sessions").is_empty());
+        assert!(db
+            .get_messages(session_id)
+            .expect("messages after deletion")
+            .is_empty());
+    }
+
+    #[test]
+    fn test_profiles_and_preferences() {
+        let db = Database::init(":memory:").expect("init db");
+        let alice = UserProfile {
+            id: "alice".into(),
+            name: "Alice".into(),
+            description: "Curious".into(),
+            instructions: "Ask questions".into(),
+        };
+        let bob = UserProfile {
+            id: "bob".into(),
+            name: "bob".into(),
+            description: "Quiet".into(),
+            instructions: "Listen".into(),
+        };
+
+        db.save_profile(&bob).expect("save bob");
+        db.save_profile(&alice).expect("save alice");
+        let profiles = db.get_profiles().expect("profiles");
+        assert_eq!(
+            profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["alice", "bob"]
+        );
+
+        let updated = UserProfile {
+            description: "Very curious".into(),
+            ..alice.clone()
+        };
+        db.save_profile(&updated).expect("upsert alice");
+        let profiles = db.get_profiles().expect("profiles");
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].description, "Very curious");
+
+        assert_eq!(db.get_preference("theme").expect("preference"), None);
+        db.set_preference("theme", "light").expect("set theme");
+        db.set_preference("theme", "dark").expect("update theme");
+        assert_eq!(
+            db.get_preference("theme").expect("theme"),
+            Some("dark".into())
+        );
+
+        db.set_preference("active_profile_id", "alice")
+            .expect("active");
+        db.delete_profile("alice").expect("delete alice");
+        assert_eq!(
+            db.get_preference("active_profile_id").expect("preference"),
+            None
+        );
+        assert_eq!(db.get_profiles().expect("profiles").len(), 1);
+    }
+
+    #[test]
+    fn test_character_speech_settings_round_trip() {
+        let db = Database::init(":memory:").expect("init db");
+        assert!(db
+            .get_character_speech_settings("hash")
+            .expect("settings")
+            .is_none());
+
+        let settings = CharacterSpeechSettings {
+            voice_uri: "voice://test".into(),
+            rate: 1.25,
+            pitch: 0.8,
+        };
+        db.save_character_speech_settings("hash", &settings)
+            .expect("save settings");
+        let saved = db
+            .get_character_speech_settings("hash")
+            .expect("settings")
+            .expect("saved settings");
+        assert_eq!(saved.voice_uri, "voice://test");
+        assert_eq!(saved.rate, 1.25);
+        assert_eq!(saved.pitch, 0.8);
+
+        let replacement = CharacterSpeechSettings {
+            voice_uri: "voice://other".into(),
+            rate: 0.5,
+            pitch: 1.5,
+        };
+        db.save_character_speech_settings("hash", &replacement)
+            .expect("replace settings");
+        let saved = db
+            .get_character_speech_settings("hash")
+            .expect("settings")
+            .expect("replaced settings");
+        assert_eq!(saved.voice_uri, "voice://other");
+        assert_eq!(saved.rate, 0.5);
+        assert_eq!(saved.pitch, 1.5);
+
+        db.delete_character_speech_settings("hash")
+            .expect("delete settings");
+        assert!(db
+            .get_character_speech_settings("hash")
+            .expect("settings")
+            .is_none());
+    }
+
+    #[test]
+    fn test_legacy_sessions_schema_is_migrated() {
+        let file = tempfile::NamedTempFile::new().expect("temp database");
+        let connection = Connection::open(file.path()).expect("open legacy db");
+        connection
+            .execute(
+                "CREATE TABLE sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    character_name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )",
+                [],
+            )
+            .expect("create legacy sessions table");
+        drop(connection);
+
+        let mut db = Database::init(file.path()).expect("migrate db");
+        let session_id = db
+            .create_session("Legacy", Some("hash-123"), Some("{}"), "Migrated chat")
+            .expect("create session after migration");
+        let sessions = db.get_sessions().expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session_id);
+        assert_eq!(sessions[0].character_hash.as_deref(), Some("hash-123"));
+        assert_eq!(sessions[0].character_card_json.as_deref(), Some("{}"));
     }
 }

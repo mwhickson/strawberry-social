@@ -632,3 +632,119 @@ impl IntoResponse for RuntimeError {
         (self.0, self.1).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{test_state, write_runtime_marker};
+
+    fn ok_runtime<T>(result: Result<T, RuntimeError>) -> T {
+        result.unwrap_or_else(|error| panic!("{}", error.1))
+    }
+
+    #[test]
+    fn extract_nightly_tag_reads_release_note_links() {
+        let body = "Latest stable release.\n\
+            Nightly build: [b4999](https://github.com/ggml-org/llama.cpp/releases/tag/b4999)\n";
+        assert_eq!(extract_nightly_tag(body).as_deref(), Some("b4999"));
+        assert!(extract_nightly_tag("No nightly build link here").is_none());
+        assert!(extract_nightly_tag(
+            "Nightly build: [v1.2.3](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.3)"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn parse_stable_version_accepts_only_semver_tags() {
+        assert_eq!(parse_stable_version("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_stable_version("v10.20.30"), Some((10, 20, 30)));
+        assert_eq!(parse_stable_version("1.2.3"), None);
+        assert_eq!(parse_stable_version("v1.2"), None);
+        assert_eq!(parse_stable_version("v1.2.3-rc"), None);
+        assert_eq!(parse_stable_version("v1.a.3"), None);
+    }
+
+    #[test]
+    fn cpu_asset_name_matches_supported_platform() {
+        let supported = (cfg!(target_os = "linux") || cfg!(target_os = "windows"))
+            && matches!(std::env::consts::ARCH, "x86_64" | "aarch64");
+        let asset = cpu_asset_name("b1");
+        if supported {
+            let asset = asset.expect("asset name");
+            assert!(asset.starts_with("llama-b1-bin-"));
+            assert!(asset.ends_with(if cfg!(target_os = "windows") {
+                ".zip"
+            } else {
+                ".tar.gz"
+            }));
+        } else {
+            assert!(asset.is_none());
+        }
+    }
+
+    #[test]
+    fn find_server_binary_walks_extracted_archive() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let binary_name = if cfg!(target_os = "windows") {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let nested = dir.path().join("llama.cpp/build/bin");
+        fs::create_dir_all(&nested).expect("create nested dir");
+        fs::write(nested.join(binary_name), b"binary").expect("write server binary");
+
+        let found = ok_runtime(find_server_binary(dir.path()));
+        assert_eq!(
+            found.file_name().and_then(|name| name.to_str()),
+            Some(binary_name)
+        );
+
+        assert!(find_server_binary(dir.path().join("missing").as_path()).is_err());
+    }
+
+    #[test]
+    fn read_installed_runtime_tag_reads_marker_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(read_installed_runtime_tag(dir.path()), None);
+
+        write_runtime_marker(dir.path(), "b4999");
+        assert_eq!(
+            read_installed_runtime_tag(dir.path()).as_deref(),
+            Some("b4999")
+        );
+
+        fs::write(dir.path().join("llama.cpp/runtime.json"), "not json").expect("write bad marker");
+        assert_eq!(read_installed_runtime_tag(dir.path()), None);
+    }
+
+    #[tokio::test]
+    async fn read_auto_download_preference_reads_database() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        assert!(!read_auto_download_preference(&state.data_dir));
+
+        let db = crate::db::Database::init(state.data_dir.join("sessions/chats.db"))
+            .expect("open database");
+        db.set_preference("auto_download_runtime", "true")
+            .expect("set preference");
+        assert!(read_auto_download_preference(&state.data_dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_library_soname_links_creates_major_version_link() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let library = dir.path().join("libexample.so.1.2.3");
+        fs::write(&library, b"library").expect("write library");
+        let server = dir.path().join("llama-server");
+        fs::write(&server, b"server").expect("write server");
+
+        ensure_library_soname_links(&server).expect("create links");
+        let link = dir.path().join("libexample.so.1");
+        assert!(link.exists());
+        assert_eq!(
+            fs::read_link(&link).expect("read link"),
+            std::path::PathBuf::from("libexample.so.1.2.3")
+        );
+    }
+}

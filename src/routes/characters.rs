@@ -110,7 +110,7 @@ async fn upload_character(
     let characters_dir = state.data_dir.join("characters");
     fs::create_dir_all(&characters_dir).map_err(internal_error)?;
 
-    while let Some(field) = multipart.next_field().await.map_err(internal_error)? {
+    if let Some(field) = multipart.next_field().await.map_err(internal_error)? {
         let filename = field.file_name().unwrap_or("card.json").to_string();
         let data = field.bytes().await.map_err(internal_error)?;
 
@@ -235,4 +235,178 @@ fn internal_error<E: std::fmt::Display>(err: E) -> StatusCodeResponse {
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         err.to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        assert_status, json_request, png_with_text_chunk, response_json, test_app, test_state,
+    };
+    use axum::{
+        body::Body,
+        http::{Method, Request, StatusCode},
+    };
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    const JSON_CARD: &str = r#"{
+        "spec": "chara_card_v2",
+        "spec_version": "2.0",
+        "data": {"name": "Alice", "description": "A test card", "creator": "Tester"}
+    }"#;
+
+    async fn get_json(app: &axum::Router<()>, uri: &str) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        response_json(response).await
+    }
+
+    #[test]
+    fn character_hash_must_be_sha256_hex() {
+        let valid = "a".repeat(64);
+        assert!(validate_character_hash(&valid).is_ok());
+        assert!(validate_character_hash(&"A".repeat(64)).is_ok());
+        assert!(validate_character_hash("short").is_err());
+        assert!(validate_character_hash(&format!("{}z", "a".repeat(63))).is_err());
+    }
+
+    #[tokio::test]
+    async fn list_characters_discovers_json_and_png_cards() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let characters_dir = temp.path().join("characters");
+        fs::write(characters_dir.join("alice.json"), JSON_CARD).expect("write JSON card");
+
+        let png_card = r#"{
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {"name": "Bob", "description": "A PNG card"}
+        }"#;
+        let encoded = general_purpose::STANDARD.encode(png_card);
+        fs::write(
+            characters_dir.join("bob.png"),
+            png_with_text_chunk("chara", &encoded),
+        )
+        .expect("write PNG card");
+
+        let app = test_app(state);
+        let body = get_json(&app, "/api/characters").await;
+        let names: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"Alice"));
+        assert!(names.contains(&"Bob"));
+
+        let bob = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["name"] == "Bob")
+            .unwrap();
+        assert!(bob["avatar_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+    }
+
+    #[tokio::test]
+    async fn upload_character_writes_and_returns_summary() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+        let boundary = "----strawberry-test-boundary";
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"card\"; filename=\"uploaded.json\"\r\nContent-Type: application/json\r\n\r\n{JSON_CARD}\r\n--{boundary}--\r\n"
+        );
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/characters")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["name"], "Alice");
+        assert_eq!(body["filename"], "uploaded.json");
+        assert!(temp.path().join("characters/uploaded.json").exists());
+    }
+
+    #[tokio::test]
+    async fn speech_settings_round_trip_and_validation() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+        let hash = "a".repeat(64);
+        let uri = format!("/api/characters/{hash}/speech-settings");
+
+        let body = get_json(&app, &uri).await;
+        assert_eq!(body, json!(null));
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                &uri,
+                json!({"voice_uri": "voice://test", "rate": 1.5, "pitch": 0.75}),
+            ))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["voice_uri"], "voice://test");
+
+        let body = get_json(&app, &uri).await;
+        assert_eq!(body["rate"], json!(1.5));
+        assert_eq!(body["pitch"], json!(0.75));
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                &uri,
+                json!({"voice_uri": "voice://bad", "rate": 3.0, "pitch": 1.0}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::BAD_REQUEST).await;
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+        assert_eq!(get_json(&app, &uri).await, json!(null));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/characters/not-a-hash/speech-settings")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::BAD_REQUEST).await;
+    }
 }

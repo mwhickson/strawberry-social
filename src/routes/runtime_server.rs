@@ -182,7 +182,7 @@ async fn start_server(
         .arg("--host")
         .arg(&host)
         .arg("--port")
-        .arg(port.to_string())
+        .arg(&port)
         .arg("--ctx-size")
         .arg(generation.context_window.to_string())
         .arg("--alias")

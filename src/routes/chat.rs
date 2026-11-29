@@ -514,3 +514,246 @@ fn internal_error<E: std::fmt::Display>(err: E) -> StatusCodeResponse {
         err.to_string(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        assert_status, json_request, request_body, response_json, spawn_llm_stub, test_app,
+        test_state,
+    };
+    use axum::{
+        body::Body,
+        http::{Method, Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    fn card_json(fields: Value) -> String {
+        json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": fields
+        })
+        .to_string()
+    }
+
+    fn profile() -> UserChatProfile {
+        UserChatProfile {
+            name: "Tester".into(),
+            description: "Loves tea".into(),
+            instructions: "Be kind".into(),
+        }
+    }
+
+    fn profile_json() -> Value {
+        json!({
+            "name": "Tester",
+            "description": "Loves tea",
+            "instructions": "Be kind"
+        })
+    }
+
+    async fn post_json(app: &axum::Router<()>, uri: &str, body: Value) -> Value {
+        let response = app
+            .clone()
+            .oneshot(json_request(Method::POST, uri, body))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        response_json(response).await
+    }
+
+    async fn get_json(app: &axum::Router<()>, uri: &str) -> Value {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        response_json(response).await
+    }
+
+    #[test]
+    fn parse_card_snapshot_accepts_raw_and_wrapped_cards() {
+        let raw = r#"{"name":"Raw","description":"Bare data"}"#;
+        let wrapped = card_json(json!({"name": "Wrapped"}));
+
+        assert_eq!(parse_card_snapshot(raw).expect("raw snapshot").name, "Raw");
+        assert_eq!(
+            parse_card_snapshot(&wrapped)
+                .expect("wrapped snapshot")
+                .name,
+            "Wrapped"
+        );
+        assert!(parse_card_snapshot("not json").is_none());
+    }
+
+    #[test]
+    fn expand_template_resolves_tokens_and_preserves_unknowns() {
+        let card = parse_card_snapshot(&card_json(json!({
+            "name": "Test Character",
+            "description": "A brave hero.",
+            "scenario": "A laboratory.",
+            "personality": "Curious"
+        })))
+        .expect("card");
+
+        let expanded = expand_template(
+            "{{user}} meets {{char}} in {{scenario}}. {{persona}} / {{description}} / {{unknown}} / {{broken",
+            Some(&card),
+            "Fallback",
+            Some(&profile()),
+        );
+        assert_eq!(
+            expanded,
+            "Tester meets Test Character in A laboratory.. Loves tea / A brave hero. / {{unknown}} / {{broken"
+        );
+    }
+
+    #[test]
+    fn expand_template_uses_defaults_without_card_or_profile() {
+        let expanded = expand_template(
+            "{{user}}|{{char}}|{{persona}}|{{description}}|{{ USER }}|{{ CHARACTER }}",
+            None,
+            "Fallback",
+            None,
+        );
+        assert_eq!(expanded, "User|Fallback||{{description}}|User|Fallback");
+    }
+
+    #[test]
+    fn expand_template_bounds_nested_and_cyclic_references() {
+        let nested = parse_card_snapshot(&card_json(json!({
+            "name": "Nester",
+            "description": "{{user}}",
+            "first_mes": "{{description}}"
+        })))
+        .expect("card");
+        assert_eq!(
+            expand_template(
+                "{{charFirstMessage}}",
+                Some(&nested),
+                "Fallback",
+                Some(&profile())
+            ),
+            "Tester"
+        );
+
+        let cyclic = parse_card_snapshot(&card_json(json!({
+            "name": "Cycler",
+            "description": "{{charFirstMessage}}",
+            "first_mes": "{{description}}"
+        })))
+        .expect("card");
+        assert_eq!(
+            expand_template(
+                "{{description}}",
+                Some(&cyclic),
+                "Fallback",
+                Some(&profile())
+            ),
+            "{{description}}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_session_stores_snapshot_and_random_greeting() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        std::fs::write(
+            temp.path().join("characters/test.json"),
+            card_json(json!({
+                "name": "Greeter",
+                "first_mes": "{{user}} arrives.",
+                "alternate_greetings": ["A different hello."]
+            })),
+        )
+        .expect("write card");
+        let app = test_app(state);
+
+        let session = post_json(
+            &app,
+            "/api/chat/sessions",
+            json!({
+                "character_name": "Greeter",
+                "title": "Greeting chat",
+                "character_hash": null,
+                "user_profile": profile_json()
+            }),
+        )
+        .await;
+        assert!(session["id"].as_i64().unwrap() > 0);
+        assert_eq!(session["character_name"], "Greeter");
+        assert_eq!(session["character_hash"].as_str().unwrap().len(), 64);
+        assert!(session["character_card_json"]
+            .as_str()
+            .unwrap()
+            .contains("Greeter"));
+
+        let messages = get_json(
+            &app,
+            &format!("/api/chat/sessions/{}/messages", session["id"]),
+        )
+        .await;
+        assert_eq!(messages.as_array().unwrap().len(), 1);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert!(["Tester arrives.", "A different hello."]
+            .contains(&messages[0]["content"].as_str().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn send_message_builds_prompt_calls_llm_and_persists_reply() {
+        let (base_url, stub) = spawn_llm_stub(
+            r#"{"choices":[{"message":{"role":"assistant","content":"Hello {{user}}!"}}]}"#,
+        )
+        .await;
+        let (temp, state) = test_state(&base_url);
+        std::fs::write(
+            temp.path().join("characters/test.json"),
+            card_json(json!({
+                "name": "Test Character",
+                "description": "A brave hero.",
+                "first_mes": "Hi there."
+            })),
+        )
+        .expect("write card");
+        let app = test_app(state);
+
+        let session = post_json(
+            &app,
+            "/api/chat/sessions",
+            json!({
+                "character_name": "Test Character",
+                "title": "Prompt chat",
+                "character_hash": null,
+                "user_profile": profile_json()
+            }),
+        )
+        .await;
+        let session_id = session["id"].as_i64().unwrap();
+
+        let response = post_json(
+            &app,
+            &format!("/api/chat/sessions/{session_id}/messages"),
+            json!({"content": "Hello there", "user_profile": profile_json()}),
+        )
+        .await;
+        assert_eq!(response["user_message"]["content"], "Hello there");
+        assert_eq!(response["assistant_message"]["content"], "Hello Tester!");
+
+        let raw_request = stub.await.expect("stub task");
+        let body = request_body(&raw_request);
+        let system_prompt = body["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert!(system_prompt.contains("You are roleplaying as Test Character"));
+        assert!(system_prompt.contains("A brave hero."));
+        assert!(system_prompt.contains("The user's chat profile is named 'Tester'"));
+        assert_eq!(body["messages"][1]["role"], "assistant");
+        assert_eq!(body["messages"][2]["role"], "user");
+        assert_eq!(body["messages"][2]["content"], "Hello there");
+
+        let messages = get_json(&app, &format!("/api/chat/sessions/{session_id}/messages")).await;
+        assert_eq!(messages.as_array().unwrap().len(), 3);
+        assert_eq!(messages[2]["content"], "Hello Tester!");
+    }
+}

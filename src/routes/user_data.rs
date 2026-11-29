@@ -162,3 +162,167 @@ impl axum::response::IntoResponse for ApiError {
         (self.0, self.1).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_status, json_request, response_json, test_app, test_state};
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    async fn get_json(app: &axum::Router<()>, uri: &str) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        response_json(response).await
+    }
+
+    #[tokio::test]
+    async fn profile_routes_validate_and_persist() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::POST,
+                "/api/profiles",
+                json!({
+                    "id": "alice",
+                    "name": "Alice",
+                    "description": "Curious",
+                    "instructions": "Ask questions"
+                }),
+            ))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["id"], "alice");
+
+        let body = get_json(&app, "/api/profiles").await;
+        assert_eq!(body["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(body["profiles"][0]["name"], "Alice");
+        assert_eq!(body["active_profile_id"], json!(null));
+        assert_eq!(body["theme"], "dark");
+        assert_eq!(body["auto_download_runtime"], false);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/profiles/active",
+                json!({"active_profile_id": "alice"}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+        let body = get_json(&app, "/api/profiles").await;
+        assert_eq!(body["active_profile_id"], "alice");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/profiles/alice")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+        let body = get_json(&app, "/api/profiles").await;
+        assert_eq!(body["profiles"].as_array().unwrap().len(), 0);
+        assert_eq!(body["active_profile_id"], json!(null));
+    }
+
+    #[tokio::test]
+    async fn profile_and_preference_validation_rejects_bad_input() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        for payload in [
+            json!({"id": "", "name": "Alice", "description": "", "instructions": ""}),
+            json!({"id": "alice", "name": "  ", "description": "", "instructions": ""}),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(json_request(Method::POST, "/api/profiles", payload))
+                .await
+                .unwrap();
+            assert_status(response, StatusCode::BAD_REQUEST).await;
+        }
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/profiles/active",
+                json!({"active_profile_id": "missing"}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NOT_FOUND).await;
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/preferences/theme",
+                json!({"theme": "neon"}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::BAD_REQUEST).await;
+    }
+
+    #[tokio::test]
+    async fn preferences_routes_persist_theme_and_auto_download() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/preferences/theme",
+                json!({"theme": "light"}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/preferences/auto-download",
+                json!({"enabled": true}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+
+        let body = get_json(&app, "/api/profiles").await;
+        assert_eq!(body["theme"], "light");
+        assert_eq!(body["auto_download_runtime"], true);
+
+        let response = app
+            .oneshot(json_request(
+                Method::PUT,
+                "/api/preferences/auto-download",
+                json!({"enabled": false}),
+            ))
+            .await
+            .unwrap();
+        assert_status(response, StatusCode::NO_CONTENT).await;
+    }
+}

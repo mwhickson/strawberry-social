@@ -1277,3 +1277,174 @@ impl IntoResponse for ModelError {
         (self.0, self.1).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ok<T>(result: Result<T, ModelError>) -> T {
+        result.unwrap_or_else(|error| panic!("{}", error.1))
+    }
+
+    #[test]
+    fn parse_parameter_count_handles_common_suffixes_and_rejects_garbage() {
+        assert_eq!(parse_parameter_count("7B"), Some(7_000_000_000));
+        assert_eq!(parse_parameter_count("1.5b"), Some(1_500_000_000));
+        assert_eq!(parse_parameter_count("500M"), Some(500_000_000));
+        assert_eq!(parse_parameter_count(" 123 "), Some(123));
+        assert_eq!(parse_parameter_count("abc"), None);
+        assert_eq!(parse_parameter_count("-1B"), None);
+        assert_eq!(parse_parameter_count("NaN"), None);
+    }
+
+    #[test]
+    fn parameter_count_helpers_read_names_tags_and_values() {
+        assert_eq!(
+            parameter_count_from_name("Llama-3.1-8B-Instruct"),
+            Some(8_000_000_000)
+        );
+        assert_eq!(parameter_count_from_name("Qwen2.5-0.5B"), Some(500_000_000));
+        assert_eq!(parameter_count_from_name("plain-model"), None);
+
+        let tags = json!(["params:7b", "base_model:llama-3-3b"]);
+        assert_eq!(parameter_count_from_tags(Some(&tags)), Some(7_000_000_000));
+        assert_eq!(
+            parameter_count_from_base_model_tags(Some(&tags)),
+            Some(3_000_000_000)
+        );
+        assert_eq!(
+            parameter_count_from_value(&json!(["unknown", "model-2B"])),
+            Some(2_000_000_000)
+        );
+    }
+
+    #[test]
+    fn parameter_range_validates_buckets_and_ordering() {
+        assert_eq!(ok(parameter_range(None, None)), None);
+        assert_eq!(ok(parameter_range(Some("3B"), None)), Some("min:3B".into()));
+        assert_eq!(ok(parameter_range(None, Some("6B"))), Some("max:6B".into()));
+        assert_eq!(
+            ok(parameter_range(Some("3B"), Some("6B"))),
+            Some("min:3B,max:6B".into())
+        );
+        assert_eq!(ok(parameter_range(Some("any"), Some("any"))), None);
+
+        let invalid_bucket = parameter_range(Some("42B"), None).unwrap_err();
+        assert_eq!(invalid_bucket.0, StatusCode::BAD_REQUEST);
+        let inverted = parameter_range(Some("6B"), Some("3B")).unwrap_err();
+        assert_eq!(inverted.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn parameter_range_filtering_keeps_unknown_counts() {
+        assert!(matches_parameter_range(None, Some("3B"), Some("6B")));
+        assert!(matches_parameter_range(Some(3_000_000_000), None, None));
+        assert!(matches_parameter_range(
+            Some(3_000_000_000),
+            Some("3B"),
+            Some("6B")
+        ));
+        assert!(!matches_parameter_range(
+            Some(70_000_000_000),
+            Some("3B"),
+            Some("6B")
+        ));
+    }
+
+    #[test]
+    fn model_search_url_includes_filters_and_optional_terms() {
+        let url = model_search_url(Some("min:3B"), Some("roleplay"), "downloads");
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        assert!(pairs.contains(&("pipeline_tag".into(), "text-generation".into())));
+        assert!(pairs.contains(&("filter".into(), "gguf".into())));
+        assert!(pairs.contains(&("sort".into(), "downloads".into())));
+        assert!(pairs.contains(&("num_parameters".into(), "min:3B".into())));
+        assert!(pairs.contains(&("search".into(), "roleplay".into())));
+    }
+
+    #[test]
+    fn parse_hub_model_extracts_metadata_and_installed_state() {
+        let raw = json!({
+            "id": "owner/repo",
+            "downloads": 1234,
+            "lastModified": "2026-01-02T00:00:00Z",
+            "tags": ["params:7b"]
+        });
+        let installed = HashSet::new();
+        let model = parse_hub_model(raw.clone(), &installed).expect("model");
+        assert_eq!(model.repo_id, "owner/repo");
+        assert_eq!(model.downloads, Some(1234));
+        assert_eq!(model.parameter_count, Some(7_000_000_000));
+        assert!(!model.installed);
+        assert!(!model.parameter_count_estimated);
+
+        let installed = HashSet::from(["owner/repo".to_string()]);
+        let model = parse_hub_model(raw, &installed).expect("model");
+        assert!(model.installed);
+    }
+
+    #[test]
+    fn repo_ids_files_and_revisions_are_validated() {
+        assert!(valid_repo_id("owner/repo"));
+        assert!(valid_repo_id("owner-1/repo_v2.3"));
+        assert!(!valid_repo_id("owner"));
+        assert!(!valid_repo_id("owner/repo/extra"));
+        assert!(!valid_repo_id("../evil/repo"));
+        assert!(!valid_repo_id("owner/.."));
+
+        assert!(valid_repo_file("model.gguf"));
+        assert!(valid_repo_file("subdir/model.gguf"));
+        assert!(!valid_repo_file("../secret.gguf"));
+        assert!(!valid_repo_file("..\\secret.gguf"));
+        assert!(!valid_repo_file(""));
+
+        assert!(valid_revision("main"));
+        assert!(valid_revision("b4999"));
+        assert!(!valid_revision(""));
+        assert!(!valid_revision("../main"));
+        assert!(!valid_revision(&"x".repeat(129)));
+    }
+
+    #[test]
+    fn resolve_installed_file_stays_inside_model_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo_dir = dir.path().join("models/owner/repo");
+        std::fs::create_dir_all(&repo_dir).expect("create repo dir");
+        std::fs::write(repo_dir.join("model.gguf"), b"gguf").expect("write model");
+
+        let resolved = resolve_installed_file(dir.path(), "owner/repo", "model.gguf")
+            .expect("resolve installed model");
+        assert_eq!(resolved, repo_dir.join("model.gguf"));
+
+        assert!(resolve_installed_file(dir.path(), "owner/repo", "../secret.gguf").is_err());
+        assert!(resolve_installed_file(dir.path(), "owner/repo", "model.txt").is_err());
+        assert!(resolve_installed_file(dir.path(), "../evil/repo", "model.gguf").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.gguf");
+            std::fs::write(&outside, b"gguf").expect("write outside file");
+            let link = repo_dir.join("link.gguf");
+            std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+            assert!(resolve_installed_file(dir.path(), "owner/repo", "link.gguf").is_err());
+        }
+    }
+
+    #[test]
+    fn hub_urls_are_built_from_validated_parts() {
+        let info = ok(hub_model_info_url("owner/repo"));
+        assert_eq!(
+            info.as_str(),
+            "https://huggingface.co/api/models/owner/repo"
+        );
+
+        let file = ok(resolve_file_url("owner/repo", "main", "subdir/model.gguf"));
+        assert!(file
+            .as_str()
+            .ends_with("/owner/repo/resolve/main/subdir/model.gguf"));
+    }
+}
