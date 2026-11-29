@@ -6,7 +6,7 @@ llm:
   api_base_url: http://127.0.0.1:5001/v1
   api_key: not-needed
   default_model: local-model
-  context_window: 4096
+  context_window: 16384
   temperature: 0.7
   top_p: 0.9
   max_tokens: 2048
