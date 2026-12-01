@@ -15,13 +15,24 @@ That community gathering, where chat was a common component, seemed a decently g
 * Single binary executable with embedded static web assets.
 * Managed Linux CPU llama.cpp runtime and a Hugging Face GGUF model browser.
 * Native parsing of SillyTavern PNG text chunks and JSON character cards.
+* Built-in **Characters** manager for creating, editing, importing, and downloading cards.
 * Automatic random greeting selection from character specs.
 * Local SQLite chat session history storage.
 * Slideout character profile panel with overlay masking.
 * Native system home-directory data storage following platform conventions.
 * Cross-platform support for Linux, Windows, and macOS.
 
-NOTE: Character Cards can be created with the [Character Card Generator](https://github.com/mwhickson/character-card-generator) desktop application.
+Cards created with the [Character Card Generator](https://github.com/mwhickson/character-card-generator) desktop application can be imported here, and cards edited here remain compatible with it.
+
+## Character Card Editor
+
+The **Characters** sidebar item opens a card library and editor with seven tabs: Core Identity, Prompts, Greetings, Character Book, Avatar, Metadata, and Summary. It complements the existing sidebar roster: clicking a character there still starts a chat.
+
+* Saving a card writes a V2 PNG into `characters/`; JSON is available as a download only. A small generated PNG is used when no image is bound.
+* The Avatar tab binds an existing PNG. Image resizing/cropping is not provided; card JSON is embedded into a copy of that PNG when you save or export.
+* V3 and V1 cards normalize to V2 when loaded/saved. Unknown fields are preserved. Greetings use a line containing `---` as the separator.
+* Editing changes a card's content hash; per-character speech settings are migrated to the new hash automatically.
+* **Download JSON** and **Download PNG** export the current editor contents without changing the saved library copy.
 
 ## System Data Locations
 
@@ -31,7 +42,7 @@ On first startup, Strawberry Social automatically creates the necessary director
 * **Windows**: `%LOCALAPPDATA%\StrawberrySocial`
 
 This directory houses:
-* `characters/` - Folder for storing character cards and avatars.
+* `characters/` - Canonical character card PNGs (the editor's save location). `avatars/` and `lorebooks/` subfolders are reserved and are not listed in the library.
 * `models/<owner>/<repo>/` - Downloaded GGUF models and optional mmproj companion files.
 * `llama.cpp/` - Managed llama.cpp runtime versions.
 * `sessions/` - Database directory containing `chats.db`.

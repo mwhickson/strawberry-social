@@ -12,7 +12,11 @@ const state = {
     modelBrowserLoaded: false, modelBrowserLoading: false, lastDownloadStatus: "idle", dismissedDownloadId: null,
     speechPrefs: { ...DEFAULT_SPEECH_PREFS }, speechVoices: [], speechVoiceEntries: [], speechRequest: 0, speechVoiceRetryCount: 0,
     currentCharacterSpeechSettings: null, characterDrawerVisibleVoiceCount: 100,
-    speechVisibleVoiceCount: 100
+    speechVisibleVoiceCount: 100,
+    characterEditor: {
+        card: null, hash: null, filename: "", imageBase64: null, imageName: "",
+        selectedEntry: -1, activeTab: "core", dirty: false
+    }
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -31,6 +35,7 @@ async function initializeApp() {
     bindChat();
     bindUploads();
     bindProfiles();
+    bindCharacterEditor();
     bindSettings();
     bindSpeech();
     bindModelControls();
@@ -58,7 +63,7 @@ function bindNavigation() {
     }));
     window.addEventListener("hashchange", () => navigate(location.hash.slice(1) || "chat", false));
     const initial = location.hash.slice(1);
-    if (["chat", "profiles", "models", "settings"].includes(initial)) navigate(initial, false);
+    if (["chat", "characters", "profiles", "models", "settings"].includes(initial)) navigate(initial, false);
 }
 
 function bindApplicationControls() {
@@ -125,7 +130,7 @@ function setApplicationStatus(stateName, label) {
 }
 
 function navigate(view, updateHash = true) {
-    if (!["chat", "profiles", "models", "settings"].includes(view)) view = "chat";
+    if (!["chat", "characters", "profiles", "models", "settings"].includes(view)) view = "chat";
     if (view !== "settings") state.runtimeInfoLoaded = false;
     $$(".app-view").forEach(section => {
         const active = section.id === `view-${view}`;
@@ -162,6 +167,7 @@ async function loadCharacters() {
         if (!response.ok) throw new Error(await response.text());
         state.characters = await response.json();
         renderCharacters();
+        renderCharacterEditorList();
     } catch (error) {
         console.error("Failed to load characters:", error);
         $("#character-list").innerHTML = '<div class="loading-text">Could not load characters.</div>';
@@ -1460,3 +1466,346 @@ async function resetCharacterSpeechSettings(hash, status, toggle, controls, save
 }
 
 function closeCharacterDrawer() { $("#profile-drawer").classList.remove("open"); $("#profile-overlay").classList.remove("open"); }
+
+/* Character card manager: a separate editor library from the chat-start roster. */
+
+const CHARACTER_TEXT_FIELDS = [
+    ["char-name", "name"], ["char-description", "description"], ["char-personality", "personality"],
+    ["char-scenario", "scenario"], ["char-first-mes", "first_mes"], ["char-mes-example", "mes_example"],
+    ["char-system-prompt", "system_prompt"], ["char-post-history", "post_history_instructions"],
+    ["char-creator-notes", "creator_notes"], ["char-creator", "creator"], ["char-version", "character_version"]
+];
+const BOOK_TEXT_FIELDS = [
+    ["book-keys", "keys", true], ["book-secondary-keys", "secondary_keys", true],
+    ["book-comment", "comment", false], ["book-content", "content", false]
+];
+const BOOK_FLAGS = [["book-enabled", "enabled"], ["book-constant", "constant"], ["book-selective", "selective"]];
+
+function editorState() { return state.characterEditor; }
+function editorData() {
+    const card = editorState().card || emptyCharacterCard();
+    if (!card.data || typeof card.data !== "object") card.data = {};
+    return card.data;
+}
+function emptyCharacterCard() {
+    return {
+        spec: "chara_card_v2", spec_version: "2.0",
+        data: {
+            name: "", description: "", personality: "", scenario: "", first_mes: "", mes_example: "",
+            creator_notes: "", system_prompt: "", post_history_instructions: "",
+            alternate_greetings: [], tags: [], creator: "", character_version: "1.0",
+            extensions: {}, character_book: defaultCharacterBook()
+        }
+    };
+}
+function defaultCharacterBook() {
+    return { name: "", description: "", scan_depth: null, token_budget: null, recursive_scanning: false, extensions: {}, entries: [] };
+}
+function setEditorStatus(message) { $("#character-editor-status").textContent = message; }
+function markEditorDirty() { editorState().dirty = true; setEditorStatus("Unsaved changes"); }
+function parseCommaList(value) { return String(value || "").split(",").map(item => item.trim()).filter(Boolean); }
+
+function bindCharacterEditor() {
+    $("#new-character-btn").addEventListener("click", resetCharacterEditor);
+    $("#import-character-btn").addEventListener("click", () => $("#file-input").click());
+    $("#save-character-btn").addEventListener("click", saveCharacterCard);
+    $("#download-json-btn").addEventListener("click", () => downloadCharacterCard("json"));
+    $("#download-png-btn").addEventListener("click", () => downloadCharacterCard("png"));
+
+    $$(".tabs .tab").forEach(tab => tab.addEventListener("click", () => selectCharacterTab(tab.dataset.tab)));
+    $(".tabs").addEventListener("keydown", event => {
+        const tabs = $$(".tabs .tab");
+        const index = tabs.indexOf(document.activeElement);
+        if (index < 0 || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+            : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+        tabs[next].focus(); selectCharacterTab(tabs[next].dataset.tab);
+    });
+
+    CHARACTER_TEXT_FIELDS.forEach(([id, field]) => $("#" + id).addEventListener("input", event => {
+        editorData()[field] = event.target.value; markEditorDirty();
+    }));
+    $("#char-greetings").addEventListener("input", event => {
+        editorData().alternate_greetings = event.target.value.split(/^\s*---\s*$/m).map(item => item.trim()).filter(Boolean);
+        markEditorDirty();
+    });
+    $("#char-tags").addEventListener("input", event => { editorData().tags = parseCommaList(event.target.value); markEditorDirty(); });
+
+    BOOK_TEXT_FIELDS.forEach(([id, field, isList]) => $("#" + id).addEventListener("input", event => {
+        const entry = currentBookEntry(); if (!entry) return;
+        entry[field] = isList ? parseCommaList(event.target.value) : event.target.value;
+        markEditorDirty();
+    }));
+    BOOK_FLAGS.forEach(([id, field]) => $("#" + id).addEventListener("change", event => {
+        const entry = currentBookEntry(); if (!entry) return;
+        entry[field] = event.target.checked; markEditorDirty();
+    }));
+    $("#book-order").addEventListener("input", event => {
+        const entry = currentBookEntry(); if (!entry) return;
+        const order = Number.parseInt(event.target.value, 10);
+        entry.insertion_order = Number.isFinite(order) ? order : 0; markEditorDirty();
+    });
+    $("#add-book-entry-btn").addEventListener("click", addBookEntry);
+    $("#delete-book-entry-btn").addEventListener("click", deleteBookEntry);
+
+    $("#choose-avatar-btn").addEventListener("click", () => $("#avatar-input").click());
+    $("#avatar-input").addEventListener("change", handleAvatarSelection);
+    $("#clear-avatar-btn").addEventListener("click", () => setEditorImage(null, ""));
+    resetCharacterEditor();
+}
+
+function resetCharacterEditor() {
+    editorState().card = emptyCharacterCard();
+    editorState().hash = null; editorState().filename = "";
+    editorState().imageBase64 = null; editorState().imageName = "";
+    editorState().selectedEntry = -1; editorState().dirty = false; editorState().activeTab = "core";
+    syncCharacterForm(); selectCharacterTab("core"); renderCharacterEditorList();
+    setEditorStatus("New card — fill in the fields, then save it to the library.");
+}
+
+function syncCharacterForm() {
+    const data = editorData();
+    CHARACTER_TEXT_FIELDS.forEach(([id, field]) => { $("#" + id).value = data[field] ?? ""; });
+    $("#char-greetings").value = (Array.isArray(data.alternate_greetings) ? data.alternate_greetings : []).join("\n\n---\n\n");
+    $("#char-tags").value = (Array.isArray(data.tags) ? data.tags : []).join(", ");
+    editorState().selectedEntry = cardBook().entries.length ? 0 : -1;
+    syncBookFields(); renderEditorImage();
+    editorState().dirty = false;
+}
+
+function cardBook() {
+    const data = editorData();
+    if (!data.character_book || typeof data.character_book !== "object") data.character_book = defaultCharacterBook();
+    if (!Array.isArray(data.character_book.entries)) data.character_book.entries = [];
+    return data.character_book;
+}
+function currentBookEntry() {
+    const entries = cardBook().entries;
+    const index = editorState().selectedEntry;
+    return index >= 0 && index < entries.length ? entries[index] : null;
+}
+function commitBookEntry() {
+    const entry = currentBookEntry(); if (!entry) return;
+    BOOK_TEXT_FIELDS.forEach(([id, field, isList]) => {
+        const value = $("#" + id).value;
+        entry[field] = isList ? parseCommaList(value) : value;
+    });
+    BOOK_FLAGS.forEach(([id, field]) => { entry[field] = $("#" + id).checked; });
+    const order = Number.parseInt($("#book-order").value, 10);
+    entry.insertion_order = Number.isFinite(order) ? order : 0;
+}
+function syncBookFields() {
+    const entry = currentBookEntry();
+    BOOK_TEXT_FIELDS.forEach(([id, field, isList]) => {
+        $("#" + id).value = !entry ? "" : isList ? (entry[field] || []).join(", ") : (entry[field] ?? "");
+    });
+    BOOK_FLAGS.forEach(([id, field]) => { $("#" + id).checked = entry ? entry[field] !== false : field === "enabled"; });
+    $("#book-order").value = entry ? (entry.insertion_order ?? 100) : 100;
+    $("#book-content").value = entry ? (entry.content || "") : "";
+    $("#delete-book-entry-btn").disabled = !entry;
+    renderBookList();
+}
+function selectBookEntry(index) {
+    commitBookEntry();
+    editorState().selectedEntry = index;
+    syncBookFields();
+}
+function addBookEntry() {
+    commitBookEntry();
+    const book = cardBook();
+    book.entries.push({ keys: ["keyword"], secondary_keys: [], comment: "", content: "", enabled: true, constant: false, selective: false, insertion_order: 100, extensions: {} });
+    editorState().selectedEntry = book.entries.length - 1;
+    syncBookFields(); markEditorDirty();
+}
+function deleteBookEntry() {
+    const index = editorState().selectedEntry; if (index < 0) return;
+    const entries = cardBook().entries;
+    entries.splice(index, 1);
+    editorState().selectedEntry = entries.length ? Math.min(index, entries.length - 1) : -1;
+    syncBookFields(); markEditorDirty();
+}
+function renderBookList() {
+    const entries = cardBook().entries;
+    const container = $("#char-book-list");
+    if (!entries.length) {
+        const hint = document.createElement("p"); hint.className = "field-hint"; hint.textContent = "No lorebook entries yet.";
+        container.replaceChildren(hint); return;
+    }
+    container.replaceChildren(...entries.map((entry, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `book-entry-item ${index === editorState().selectedEntry ? "selected" : ""}`;
+        const title = document.createElement("strong");
+        title.textContent = entry.comment || entry.content?.slice(0, 40) || `Entry ${index + 1}`;
+        const keys = document.createElement("small");
+        keys.textContent = (entry.keys || []).join(", ") || "No keys";
+        button.append(title, keys);
+        button.addEventListener("click", () => selectBookEntry(index));
+        return button;
+    }));
+}
+
+function setEditorImage(dataUrl, name) {
+    editorState().imageBase64 = dataUrl || null;
+    editorState().imageName = name || "";
+    renderEditorImage(); markEditorDirty();
+}
+function renderEditorImage() {
+    const preview = $("#char-avatar-preview"); preview.replaceChildren();
+    if (editorState().imageBase64) {
+        const image = document.createElement("img"); image.src = editorState().imageBase64;
+        image.alt = "Bound card image"; image.className = "avatar-preview-image"; preview.append(image);
+    } else {
+        const fallback = document.createElement("span"); fallback.className = "avatar-thumb fallback"; fallback.textContent = "?"; preview.append(fallback);
+    }
+    $("#char-avatar-info").textContent = editorState().imageBase64
+        ? `Bound image: ${editorState().imageName || "PNG image"}` : "No image bound to this card.";
+    $("#clear-avatar-btn").disabled = !editorState().imageBase64;
+}
+function handleAvatarSelection(event) {
+    const file = event.target.files?.[0]; if (!file) return;
+    if (file.type !== "image/png" && !file.name.toLowerCase().endsWith(".png")) {
+        alert("Choose a PNG image."); event.target.value = ""; return;
+    }
+    if (file.size > 20 * 1024 * 1024) { alert("Choose an image smaller than 20 MB."); event.target.value = ""; return; }
+    const reader = new FileReader();
+    reader.onload = () => { setEditorImage(String(reader.result), file.name); setEditorStatus(`Bound ${file.name}.`); };
+    reader.onerror = () => alert("Could not read that image.");
+    reader.readAsDataURL(file);
+    event.target.value = "";
+}
+
+function renderCharacterEditorList() {
+    const container = $("#character-editor-list");
+    if (!state.characters.length) {
+        const hint = document.createElement("p"); hint.className = "field-hint"; hint.textContent = "No saved cards yet.";
+        container.replaceChildren(hint); return;
+    }
+    container.replaceChildren(...state.characters.map(character => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `editor-card ${character.id === editorState().hash ? "selected" : ""}`;
+        if (character.avatar_url) {
+            const avatar = document.createElement("img"); avatar.src = character.avatar_url; avatar.alt = ""; avatar.className = "avatar-thumb"; button.append(avatar);
+        } else {
+            const avatar = document.createElement("span"); avatar.className = "avatar-thumb fallback"; avatar.textContent = (character.name || "?").charAt(0); button.append(avatar);
+        }
+        const info = document.createElement("span"); info.className = "roster-info";
+        const name = document.createElement("strong"); name.textContent = character.name;
+        const filename = document.createElement("small"); filename.textContent = character.filename;
+        info.append(name, filename); button.append(info);
+        button.addEventListener("click", () => loadCharacterCard(character.id));
+        return button;
+    }));
+}
+
+async function loadCharacterCard(hash) {
+    if (!hash) return;
+    setEditorStatus("Loading card…");
+    try {
+        const response = await fetch(`/api/characters/${encodeURIComponent(hash)}/card`);
+        if (!response.ok) throw new Error(await response.text());
+        const detail = await response.json();
+        const isPng = String(detail.filename).toLowerCase().endsWith(".png");
+        editorState().card = detail.card;
+        editorState().hash = detail.hash;
+        editorState().filename = detail.filename;
+        editorState().imageBase64 = isPng ? detail.avatar_url : null;
+        editorState().imageName = isPng ? detail.filename : "";
+        editorState().selectedEntry = -1;
+        syncCharacterForm(); renderCharacterEditorList();
+        setEditorStatus(`Editing ${detail.filename}.`);
+    } catch (error) { setEditorStatus(`Could not load card: ${error.message}`); }
+}
+
+function selectCharacterTab(tab) {
+    if (editorState().activeTab === "book" && tab !== "book") commitBookEntry();
+    editorState().activeTab = tab;
+    $$(".tabs .tab").forEach(button => {
+        const active = button.dataset.tab === tab;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+        button.tabIndex = active ? 0 : -1;
+    });
+    $$(".tab-panel").forEach(panel => { panel.hidden = panel.dataset.panel !== tab; });
+    if (tab === "summary") renderCharacterSummary();
+}
+
+function syncCardFromForm() {
+    const data = editorData();
+    CHARACTER_TEXT_FIELDS.forEach(([id, field]) => { data[field] = $("#" + id).value; });
+    data.alternate_greetings = $("#char-greetings").value.split(/^\s*---\s*$/m).map(item => item.trim()).filter(Boolean);
+    data.tags = parseCommaList($("#char-tags").value);
+    cardBook();
+}
+function characterEditorPayload() {
+    commitBookEntry(); syncCardFromForm();
+    return {
+        card: editorState().card,
+        filename: editorState().filename || editorData().name || "character",
+        image_png_base64: editorState().imageBase64
+    };
+}
+function requireEditorName() {
+    if (editorData().name.trim()) return true;
+    selectCharacterTab("core"); $("#char-name").focus(); setEditorStatus("Character name is required."); return false;
+}
+
+async function saveCharacterCard() {
+    if (!requireEditorName()) return;
+    const payload = characterEditorPayload();
+    const editing = Boolean(editorState().hash);
+    const endpoint = editing ? `/api/characters/${encodeURIComponent(editorState().hash)}` : "/api/characters/cards";
+    const button = $("#save-character-btn"); button.disabled = true; setEditorStatus("Saving…");
+    try {
+        const response = await fetch(endpoint, {
+            method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const saved = await response.json();
+        await loadCharacters();
+        const refreshed = state.characters.find(character => character.filename === saved.filename);
+        editorState().hash = saved.id; editorState().filename = saved.filename; editorState().dirty = false;
+        if (refreshed?.avatar_url) { editorState().imageBase64 = refreshed.avatar_url; editorState().imageName = saved.filename; }
+        renderEditorImage(); renderCharacterEditorList();
+        setEditorStatus(`Saved ${saved.filename}.`);
+    } catch (error) { setEditorStatus(`Could not save card: ${error.message}`); }
+    finally { button.disabled = false; }
+}
+
+async function downloadCharacterCard(format) {
+    if (!requireEditorName()) return;
+    const payload = characterEditorPayload();
+    const baseName = payload.filename.replace(/\.(json|png)$/i, "");
+    setEditorStatus(`Preparing ${format.toUpperCase()} download…`);
+    try {
+        const response = await fetch("/api/characters/export", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, format, filename: baseName })
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a"); link.href = url; link.download = `${baseName}.${format}`;
+        document.body.append(link); link.click(); link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setEditorStatus(`Downloaded ${link.download}.`);
+    } catch (error) { setEditorStatus(`Could not export card: ${error.message}`); }
+}
+
+function renderCharacterSummary() {
+    const data = editorData();
+    const entries = cardBook().entries;
+    const estimate = value => Math.ceil(String(value || "").length / 4);
+    const core = [data.description, data.personality, data.scenario, data.first_mes, data.mes_example,
+        ...(data.alternate_greetings || []), ...entries.map(entry => entry.content || "")].join(" ");
+    const rows = [
+        ["Character", data.name || "Unnamed"],
+        ["Estimated tokens", String(estimate(core))],
+        ["Alternate greetings", String((data.alternate_greetings || []).length)],
+        ["Lorebook entries", String(entries.length)],
+        ["Tags", (data.tags || []).join(", ") || "none"],
+        ["Save format", "V2 PNG (V3 cards downgrade on save)"]
+    ];
+    $("#char-summary").textContent = rows.map(([label, value]) => `${label.padEnd(22)}${value}`).join("\n");
+}

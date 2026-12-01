@@ -265,6 +265,19 @@ impl Database {
         )?;
         Ok(())
     }
+
+    /// Keeps a character's speech settings when editing changes the content
+    /// hash that identifies the card on disk.
+    pub fn migrate_character_speech_settings(&self, from_hash: &str, to_hash: &str) -> Result<()> {
+        if from_hash == to_hash {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE OR REPLACE character_speech_settings SET character_hash = ?2 WHERE character_hash = ?1",
+            params![from_hash, to_hash],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

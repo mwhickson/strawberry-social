@@ -13,6 +13,7 @@
             <a class="brand" href="#chat" aria-label="Strawberry Social home"><span class="brand-mark">🍓</span><span><strong>Strawberry Social</strong><small>Character chat</small></span></a>
             <nav class="primary-nav" aria-label="Main navigation">
                 <button class="nav-item active" data-view="chat"><span>▤</span> Chats</button>
+                <button class="nav-item" data-view="characters"><span>✎</span> Characters</button>
                 <button class="nav-item" data-view="profiles"><span>◉</span> Profiles</button>
                 <button class="nav-item" data-view="models"><span>▣</span> Models</button>
                 <button class="nav-item" data-view="settings"><span>⚙</span> Settings</button>
@@ -44,6 +45,112 @@
             <section id="view-profiles" class="app-view content-view" aria-label="Profiles" hidden>
                 <header class="view-header"><div><span class="eyebrow">YOUR IDENTITY</span><h1>Profiles</h1><p class="view-description">Create personas to use when chatting with characters.</p></div><button id="new-profile-btn" class="primary-button">＋ New profile</button></header>
                 <div class="profile-layout"><div id="profile-list" class="profile-list"></div><form id="profile-form" class="panel profile-editor"><div class="panel-heading"><div><span class="eyebrow">PROFILE DETAILS</span><h2 id="profile-editor-title">New profile</h2></div></div><input id="profile-id" type="hidden"><label class="field-label" for="profile-name">Name</label><input class="text-field" id="profile-name" maxlength="80" placeholder="What should characters call you?" required><label class="field-label" for="profile-description">About you</label><textarea class="text-field" id="profile-description" rows="5" placeholder="A short description of your persona..."></textarea><label class="field-label" for="profile-instructions">Chat instructions</label><textarea class="text-field" id="profile-instructions" rows="6" placeholder="How should characters understand or interact with you?"></textarea><p class="field-hint">These details are included as context when you send a chat message.</p><div class="form-actions"><button type="button" id="delete-profile-btn" class="danger-button" hidden>Delete</button><span class="form-spacer"></span><button type="button" id="cancel-profile-btn" class="secondary-button">Cancel</button><button type="submit" class="primary-button">Save profile</button></div></form></div>
+            </section>
+
+            <section id="view-characters" class="app-view content-view" aria-label="Characters" hidden>
+                <header class="view-header">
+                    <div><span class="eyebrow">CARD LIBRARY</span><h1>Characters</h1><p class="view-description">Create and edit SillyTavern character cards. The sidebar roster still starts chats.</p></div>
+                    <div class="header-actions"><button id="import-character-btn" class="secondary-button" type="button">Import card</button><button id="new-character-btn" class="primary-button" type="button">＋ New card</button></div>
+                </header>
+                <div class="character-editor-layout">
+                    <section class="panel character-library-panel">
+                        <div class="panel-heading"><div><span class="eyebrow">LIBRARY</span><h2>Saved cards</h2></div></div>
+                        <div id="character-editor-list" class="character-editor-list"></div>
+                    </section>
+                    <section class="panel character-editor-panel">
+                        <div class="editor-toolbar">
+                            <button id="save-character-btn" class="primary-button" type="button">Save to library</button>
+                            <button id="download-json-btn" class="secondary-button" type="button">Download JSON</button>
+                            <button id="download-png-btn" class="secondary-button" type="button">Download PNG</button>
+                            <span class="form-spacer"></span>
+                            <span id="character-editor-status" class="field-hint" role="status" aria-live="polite">Choose a card or create a new one.</span>
+                        </div>
+                        <div class="tabs" role="tablist" aria-label="Character card sections">
+                            <button class="tab active" type="button" role="tab" id="tab-core" aria-controls="panel-core" aria-selected="true" data-tab="core">Core Identity</button>
+                            <button class="tab" type="button" role="tab" id="tab-prompts" aria-controls="panel-prompts" aria-selected="false" data-tab="prompts" tabindex="-1">Prompts</button>
+                            <button class="tab" type="button" role="tab" id="tab-greetings" aria-controls="panel-greetings" aria-selected="false" data-tab="greetings" tabindex="-1">Greetings</button>
+                            <button class="tab" type="button" role="tab" id="tab-book" aria-controls="panel-book" aria-selected="false" data-tab="book" tabindex="-1">Character Book</button>
+                            <button class="tab" type="button" role="tab" id="tab-avatar" aria-controls="panel-avatar" aria-selected="false" data-tab="avatar" tabindex="-1">Avatar</button>
+                            <button class="tab" type="button" role="tab" id="tab-metadata" aria-controls="panel-metadata" aria-selected="false" data-tab="metadata" tabindex="-1">Metadata</button>
+                            <button class="tab" type="button" role="tab" id="tab-summary" aria-controls="panel-summary" aria-selected="false" data-tab="summary" tabindex="-1">Summary</button>
+                        </div>
+                        <div class="tab-panels">
+                            <section class="tab-panel" id="panel-core" role="tabpanel" aria-labelledby="tab-core" data-panel="core">
+                                <label class="field-label" for="char-name">Character name</label>
+                                <input class="text-field" id="char-name" maxlength="120" placeholder="What is this character called?">
+                                <label class="field-label" for="char-description">Description</label>
+                                <textarea class="text-field" id="char-description" rows="7" placeholder="Who is this character?"></textarea>
+                                <label class="field-label" for="char-personality">Personality</label>
+                                <textarea class="text-field" id="char-personality" rows="4" placeholder="Traits, tone, and habits"></textarea>
+                                <label class="field-label" for="char-scenario">Scenario</label>
+                                <textarea class="text-field" id="char-scenario" rows="4" placeholder="Where and when does the chat begin?"></textarea>
+                                <label class="field-label" for="char-first-mes">First message</label>
+                                <textarea class="text-field" id="char-first-mes" rows="5" placeholder="The opening message"></textarea>
+                                <label class="field-label" for="char-mes-example">Example dialogue</label>
+                                <textarea class="text-field" id="char-mes-example" rows="6" placeholder="Example messages in character"></textarea>
+                            </section>
+                            <section class="tab-panel" id="panel-prompts" role="tabpanel" aria-labelledby="tab-prompts" data-panel="prompts" hidden>
+                                <label class="field-label" for="char-system-prompt">System prompt</label>
+                                <textarea class="text-field" id="char-system-prompt" rows="6" placeholder="Overrides the global prompt for this character"></textarea>
+                                <label class="field-label" for="char-post-history">Post-history instructions</label>
+                                <textarea class="text-field" id="char-post-history" rows="5" placeholder="Instructions appended after chat history"></textarea>
+                                <label class="field-label" for="char-creator-notes">Creator notes</label>
+                                <textarea class="text-field" id="char-creator-notes" rows="5" placeholder="Notes for other creators"></textarea>
+                            </section>
+                            <section class="tab-panel" id="panel-greetings" role="tabpanel" aria-labelledby="tab-greetings" data-panel="greetings" hidden>
+                                <label class="field-label" for="char-greetings">Alternate greetings</label>
+                                <textarea class="text-field" id="char-greetings" rows="12" placeholder="One greeting per block, separated by a line containing ---"></textarea>
+                                <p class="field-hint">Separate entries with a line containing only <code>---</code>.</p>
+                            </section>
+                            <section class="tab-panel" id="panel-book" role="tabpanel" aria-labelledby="tab-book" data-panel="book" hidden>
+                                <div class="book-editor-layout">
+                                    <div class="book-entry-list" id="char-book-list"></div>
+                                    <div class="book-entry-editor">
+                                        <button id="add-book-entry-btn" class="secondary-button" type="button">＋ Add entry</button>
+                                        <label class="field-label" for="book-keys">Trigger keys (comma separated)</label>
+                                        <input class="text-field" id="book-keys">
+                                        <label class="field-label" for="book-secondary-keys">Secondary keys (comma separated)</label>
+                                        <input class="text-field" id="book-secondary-keys">
+                                        <label class="field-label" for="book-comment">Comment / name</label>
+                                        <input class="text-field" id="book-comment">
+                                        <label class="speech-toggle"><input id="book-enabled" type="checkbox" checked><span><strong>Enabled</strong></span></label>
+                                        <label class="speech-toggle"><input id="book-constant" type="checkbox"><span><strong>Constant</strong><small>Always include this entry.</small></span></label>
+                                        <label class="speech-toggle"><input id="book-selective" type="checkbox"><span><strong>Selective</strong><small>Require a secondary key match.</small></span></label>
+                                        <label class="field-label" for="book-order">Insertion order</label>
+                                        <input class="text-field" id="book-order" type="number" min="0" max="9999" value="100">
+                                        <label class="field-label" for="book-content">Content</label>
+                                        <textarea class="text-field" id="book-content" rows="8"></textarea>
+                                        <button id="delete-book-entry-btn" class="danger-button" type="button">Delete entry</button>
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="tab-panel" id="panel-avatar" role="tabpanel" aria-labelledby="tab-avatar" data-panel="avatar" hidden>
+                                <div class="avatar-bind">
+                                    <div id="char-avatar-preview" class="avatar-preview"><span class="avatar-thumb fallback">?</span></div>
+                                    <div class="avatar-bind-controls">
+                                        <p id="char-avatar-info" class="field-hint">No image bound to this card.</p>
+                                        <input type="file" id="avatar-input" accept=".png,image/png" hidden>
+                                        <button id="choose-avatar-btn" class="secondary-button" type="button">Choose PNG image…</button>
+                                        <button id="clear-avatar-btn" class="secondary-button" type="button">Clear image</button>
+                                        <p class="field-hint">Card data is embedded into the PNG when you save or export. Image sizing and editing are not available yet.</p>
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="tab-panel" id="panel-metadata" role="tabpanel" aria-labelledby="tab-metadata" data-panel="metadata" hidden>
+                                <label class="field-label" for="char-creator">Creator</label>
+                                <input class="text-field" id="char-creator">
+                                <label class="field-label" for="char-version">Character version</label>
+                                <input class="text-field" id="char-version" value="1.0">
+                                <label class="field-label" for="char-tags">Tags (comma separated)</label>
+                                <input class="text-field" id="char-tags" placeholder="fantasy, helper, skeptic">
+                            </section>
+                            <section class="tab-panel" id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" data-panel="summary" hidden>
+                                <p class="field-hint">Token counts are estimates (about four characters per token) and update when you open this tab.</p>
+                                <pre id="char-summary" class="summary-table"></pre>
+                            </section>
+                        </div>
+                    </section>
+                </div>
             </section>
 
             <section id="view-settings" class="app-view content-view" aria-label="Settings" hidden>

@@ -142,6 +142,15 @@ fn find_character_card_and_snapshot(
                         .unwrap_or("")
                         .to_lowercase();
 
+                    if ext == "json" {
+                        // A saved edit writes a canonical PNG beside the
+                        // original JSON; prefer that card to avoid duplicate
+                        // matches by name.
+                        let companion = path.with_extension("png");
+                        if companion.exists() && CharacterCard::from_file(&companion).is_ok() {
+                            continue;
+                        }
+                    }
                     if ext == "json" || ext == "png" {
                         let source_hash = std::fs::read(&path)
                             .ok()
