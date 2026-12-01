@@ -1552,6 +1552,11 @@ function bindCharacterEditor() {
     $("#choose-avatar-btn").addEventListener("click", () => $("#avatar-input").click());
     $("#avatar-input").addEventListener("change", handleAvatarSelection);
     $("#clear-avatar-btn").addEventListener("click", () => setEditorImage(null, ""));
+
+    $("#load-json-btn").addEventListener("click", loadJsonIntoEditor);
+    $("#fill-json-btn").addEventListener("click", fillJsonFromForm);
+    $("#choose-json-btn").addEventListener("click", () => $("#json-input").click());
+    $("#json-input").addEventListener("change", handleJsonFileSelection);
     resetCharacterEditor();
 }
 
@@ -1570,7 +1575,7 @@ function syncCharacterForm() {
     $("#char-greetings").value = (Array.isArray(data.alternate_greetings) ? data.alternate_greetings : []).join("\n\n---\n\n");
     $("#char-tags").value = (Array.isArray(data.tags) ? data.tags : []).join(", ");
     editorState().selectedEntry = cardBook().entries.length ? 0 : -1;
-    syncBookFields(); renderEditorImage();
+    syncBookFields(); renderEditorImage(); updateJsonReplaceOption();
     editorState().dirty = false;
 }
 
@@ -1808,4 +1813,60 @@ function renderCharacterSummary() {
         ["Save format", "V2 PNG (V3 cards downgrade on save)"]
     ];
     $("#char-summary").textContent = rows.map(([label, value]) => `${label.padEnd(22)}${value}`).join("\n");
+}
+
+/* JSON hydration: paste or choose a generated card and review it in the form. */
+
+function setJsonImportStatus(message) { $("#json-import-status").textContent = message; }
+function updateJsonReplaceOption() {
+    const checkbox = $("#replace-selected-card");
+    checkbox.disabled = !editorState().hash;
+    checkbox.closest(".speech-toggle").title = checkbox.disabled
+        ? "Select a saved card first" : `Overwrite ${editorState().filename}`;
+}
+function fillJsonFromForm() {
+    commitBookEntry(); syncCardFromForm();
+    $("#char-json-text").value = JSON.stringify(editorState().card, null, 2);
+    setJsonImportStatus("Current card copied into the box — edit it and choose Load into editor.");
+}
+function handleJsonFileSelection(event) {
+    const file = event.target.files?.[0]; if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".json") && file.type !== "application/json") {
+        setJsonImportStatus("Choose a .json file."); event.target.value = ""; return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+        setJsonImportStatus("Choose a JSON file smaller than 5 MB."); event.target.value = ""; return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+        $("#char-json-text").value = String(reader.result);
+        setJsonImportStatus(`Loaded ${file.name} into the box. Choose Load into editor to review it.`);
+    };
+    reader.onerror = () => setJsonImportStatus("Could not read that file.");
+    reader.readAsText(file);
+    event.target.value = "";
+}
+async function loadJsonIntoEditor() {
+    const text = $("#char-json-text").value.trim();
+    if (!text) { setJsonImportStatus("Paste card JSON first."); return; }
+    const button = $("#load-json-btn"); button.disabled = true; setJsonImportStatus("Validating JSON…");
+    try {
+        const response = await fetch("/api/characters/hydrate", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ json: text })
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const result = await response.json();
+        const image = editorState().imageBase64;
+        const imageName = editorState().imageName;
+        const replace = $("#replace-selected-card").checked && editorState().hash;
+        editorState().card = result.card;
+        editorState().hash = replace ? editorState().hash : null;
+        editorState().filename = replace ? editorState().filename : "";
+        editorState().imageBase64 = image;
+        editorState().imageName = imageName;
+        syncCharacterForm(); renderCharacterEditorList();
+        const message = `Loaded ${result.format} JSON into the editor. Saved cards use V2 PNG.`;
+        setJsonImportStatus(message); setEditorStatus(message);
+    } catch (error) { setJsonImportStatus(`Could not load JSON: ${error.message}`); }
+    finally { button.disabled = false; }
 }

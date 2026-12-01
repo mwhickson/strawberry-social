@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+const MAX_HYDRATE_BYTES: usize = 5 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
 pub fn router() -> Router<Arc<crate::AppState>> {
@@ -24,6 +25,7 @@ pub fn router() -> Router<Arc<crate::AppState>> {
         .route("/", get(list_characters).post(upload_character))
         .route("/cards", post(create_character))
         .route("/export", post(export_character))
+        .route("/hydrate", post(hydrate_character_json))
         .route("/:hash/card", get(get_character_card))
         .route("/:hash", put(save_character))
         .route(
@@ -59,6 +61,17 @@ struct CharacterSavePayload {
     filename: Option<String>,
     #[serde(default)]
     image_png_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CharacterHydratePayload {
+    json: String,
+}
+
+#[derive(Serialize)]
+struct HydratedCharacter {
+    card: CharacterCard,
+    format: String,
 }
 
 #[derive(Deserialize)]
@@ -255,14 +268,36 @@ fn decode_image_base64(value: Option<String>) -> Result<Option<Vec<u8>>, StatusC
     Ok(Some(bytes))
 }
 
-fn parse_card_payload(value: &Value) -> Result<CharacterCard, StatusCodeResponse> {
-    card::validate_card(value).map_err(bad_request)?;
+fn parse_card_value(value: &Value) -> Result<(CharacterCard, String), StatusCodeResponse> {
+    let format = match card::validate_card(value).map_err(bad_request)? {
+        card::CardFormat::V1 => "V1",
+        card::CardFormat::V2 => "V2",
+        card::CardFormat::V3 => "V3",
+    };
     let card: CharacterCard = serde_json::from_value(value.clone())
         .map_err(|error| bad_request(format!("Invalid character card: {error}")))?;
     if card.data.name.trim().is_empty() {
         return Err(bad_request("Character name is required"));
     }
-    Ok(card::normalize_to_v2(card))
+    Ok((card::normalize_to_v2(card), format.to_string()))
+}
+
+fn parse_card_payload(value: &Value) -> Result<CharacterCard, StatusCodeResponse> {
+    parse_card_value(value).map(|(card, _)| card)
+}
+
+/// Validates and normalizes pasted card JSON without writing it to disk, so the
+/// editor can preview generated cards in its form before a PNG is chosen.
+async fn hydrate_character_json(
+    Json(payload): Json<CharacterHydratePayload>,
+) -> Result<Json<HydratedCharacter>, StatusCodeResponse> {
+    if payload.json.len() > MAX_HYDRATE_BYTES {
+        return Err(bad_request("Character card JSON is too large"));
+    }
+    let value: Value = serde_json::from_str(&payload.json)
+        .map_err(|error| bad_request(format!("Invalid JSON: {error}")))?;
+    let (card, format) = parse_card_value(&value)?;
+    Ok(Json(HydratedCharacter { card, format }))
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StatusCodeResponse> {
@@ -928,5 +963,51 @@ mod tests {
         assert_eq!(saved.data.name, "Fresh Character");
         let listed = get_json(&app, "/api/characters").await;
         assert_eq!(listed.as_array().expect("list array").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hydrate_validates_and_normalizes_pasted_json() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+        let v3 = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {
+                "name": "Gemini Draft",
+                "first_mes": "Hello!",
+                "generated_field": 42,
+                "character_book": {"entries": [{"keys": ["draft"], "content": "Notes."}]}
+            }
+        })
+        .to_string();
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::POST,
+                "/api/characters/hydrate",
+                json!({"json": v3}),
+            ))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["format"], "V3");
+        assert_eq!(body["card"]["spec"], "chara_card_v2");
+        assert_eq!(body["card"]["data"]["name"], "Gemini Draft");
+        assert_eq!(body["card"]["data"]["generated_field"], 42);
+
+        for invalid in ["{not json}", r#"{"spec":"chara_card_v9","data":{}}"#] {
+            let response = app
+                .clone()
+                .oneshot(json_request(
+                    Method::POST,
+                    "/api/characters/hydrate",
+                    json!({"json": invalid}),
+                ))
+                .await
+                .unwrap();
+            assert_status(response, StatusCode::BAD_REQUEST).await;
+        }
     }
 }

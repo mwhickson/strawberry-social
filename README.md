@@ -33,6 +33,7 @@ The **Characters** sidebar item opens a card library and editor with seven tabs:
 * V3 and V1 cards normalize to V2 when loaded/saved. Unknown fields are preserved. Greetings use a line containing `---` as the separator.
 * Editing changes a card's content hash; per-character speech settings are migrated to the new hash automatically.
 * **Download JSON** and **Download PNG** export the current editor contents without changing the saved library copy.
+* The **JSON** tab hydrates the form from pasted card JSON or a local `.json` file (V1/V2/V3), so generated drafts can be reviewed before an image is bound. **Fill from form** copies the current card into the box for hand editing. Hydrated JSON becomes a new unsaved card unless **Replace the selected card** is checked; any bound image is kept.
 
 ## System Data Locations
 

@@ -72,6 +72,7 @@
                             <button class="tab" type="button" role="tab" id="tab-book" aria-controls="panel-book" aria-selected="false" data-tab="book" tabindex="-1">Character Book</button>
                             <button class="tab" type="button" role="tab" id="tab-avatar" aria-controls="panel-avatar" aria-selected="false" data-tab="avatar" tabindex="-1">Avatar</button>
                             <button class="tab" type="button" role="tab" id="tab-metadata" aria-controls="panel-metadata" aria-selected="false" data-tab="metadata" tabindex="-1">Metadata</button>
+                            <button class="tab" type="button" role="tab" id="tab-json" aria-controls="panel-json" aria-selected="false" data-tab="json" tabindex="-1">JSON</button>
                             <button class="tab" type="button" role="tab" id="tab-summary" aria-controls="panel-summary" aria-selected="false" data-tab="summary" tabindex="-1">Summary</button>
                         </div>
                         <div class="tab-panels">
@@ -143,6 +144,18 @@
                                 <input class="text-field" id="char-version" value="1.0">
                                 <label class="field-label" for="char-tags">Tags (comma separated)</label>
                                 <input class="text-field" id="char-tags" placeholder="fantasy, helper, skeptic">
+                            </section>
+                            <section class="tab-panel" id="panel-json" role="tabpanel" aria-labelledby="tab-json" data-panel="json" hidden>
+                                <p class="field-hint">Paste character card JSON (V1, V2, or V3) or choose a <code>.json</code> file. Loading replaces the form fields and saves as V2; a bound image is kept.</p>
+                                <textarea id="char-json-text" class="text-field json-text" rows="18" spellcheck="false" placeholder='{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"..."}}'></textarea>
+                                <div class="form-actions">
+                                    <button id="load-json-btn" class="primary-button" type="button">Load into editor</button>
+                                    <button id="fill-json-btn" class="secondary-button" type="button">Fill from form</button>
+                                    <button id="choose-json-btn" class="secondary-button" type="button">Choose .json file…</button>
+                                    <input type="file" id="json-input" accept=".json,application/json" hidden>
+                                </div>
+                                <label class="speech-toggle"><input id="replace-selected-card" type="checkbox"><span><strong>Replace the selected card</strong><small>Leave unchecked to save the pasted JSON as a new card.</small></span></label>
+                                <p id="json-import-status" class="field-hint" role="status" aria-live="polite"></p>
                             </section>
                             <section class="tab-panel" id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" data-panel="summary" hidden>
                                 <p class="field-hint">Token counts are estimates (about four characters per token) and update when you open this tab.</p>
