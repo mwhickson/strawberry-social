@@ -1,7 +1,7 @@
 use crate::card::{self, CharacterCard};
 use axum::{
     body::Body,
-    extract::{Multipart, Path as PathParam, State},
+    extract::{DefaultBodyLimit, Multipart, Path as PathParam, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -18,6 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 const MAX_HYDRATE_BYTES: usize = 5 * 1024 * 1024;
+/// Saved cards embed the avatar as base64, which grows the image by roughly a
+/// third. Axum's 2 MiB default therefore rejects ordinary card art.
+const MAX_CARD_BODY_BYTES: usize = 32 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
 pub fn router() -> Router<Arc<crate::AppState>> {
@@ -34,6 +37,7 @@ pub fn router() -> Router<Arc<crate::AppState>> {
                 .put(save_speech_settings)
                 .delete(reset_speech_settings),
         )
+        .layer(DefaultBodyLimit::max(MAX_CARD_BODY_BYTES))
 }
 
 #[derive(serde::Serialize)]
@@ -856,6 +860,38 @@ mod tests {
             get_json(&app, &format!("/api/characters/{old_hash}/speech-settings")).await,
             json!(null)
         );
+    }
+
+    #[tokio::test]
+    async fn card_saves_accept_base64_avatars_larger_than_two_mib() {
+        let (temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let app = test_app(state);
+
+        // A 1.8 MiB image encodes to roughly 2.4 MiB of base64, which used to
+        // exceed Axum's 2 MiB default body limit before the JSON ever parsed.
+        let base_image = png_with_text_chunk("comment", &"a".repeat(1_800_000));
+        let encoded_image = general_purpose::STANDARD.encode(base_image);
+        assert!(encoded_image.len() > 2 * 1024 * 1024);
+
+        let mut card: serde_json::Value = serde_json::from_str(JSON_CARD).expect("parse JSON card");
+        card["data"]["name"] = json!("Large Image");
+
+        let response = app
+            .oneshot(json_request(
+                Method::POST,
+                "/api/characters/cards",
+                json!({
+                    "card": card,
+                    "filename": "Large Image",
+                    "image_png_base64": encoded_image,
+                }),
+            ))
+            .await
+            .unwrap();
+        let response = assert_status(response, StatusCode::OK).await;
+        let body = response_json(response).await;
+        assert_eq!(body["name"], "Large Image");
+        assert!(temp.path().join("characters/Large Image.png").exists());
     }
 
     #[tokio::test]
