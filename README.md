@@ -193,6 +193,8 @@ ui:
 
 ![Screenshot (Chat)](screenshot-chat.png)
 
+![Characters (Creator)](screenshot-character-creator.png)
+
 ![Screenshot (Character Profile sidebar)](screenshot-character-profile.png)
 
 ![Screenshot (Models)](screenshot-models.png)
@@ -205,4 +207,4 @@ ui:
 
 ## Disclaimer
 
-This application was produced using AI (Gemini, ChatGPT Codex).
+This application was produced using AI (Gemini, ChatGPT Codex, OpenCode).
