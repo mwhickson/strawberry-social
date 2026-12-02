@@ -13,7 +13,9 @@ use rust_embed::RustEmbed;
 use std::fs::File;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod card;
@@ -38,8 +40,62 @@ pub struct AppState {
     pub model_download: Arc<tokio::sync::Mutex<Option<routes::models::DownloadJob>>>,
     pub runtime_server: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
     pub active_model: Arc<tokio::sync::Mutex<Option<ActiveModel>>>,
-    pub shutdown: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    pub shutdown: Arc<Shutdown>,
 }
+
+/// Coordinates shutdown requests from the web UI and the operating system.
+/// A shutdown can be claimed once by the UI, but signals may trigger it too.
+pub struct Shutdown {
+    requested: AtomicBool,
+    claimed: AtomicBool,
+    sender: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for Shutdown {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shutdown {
+    pub fn new() -> Self {
+        let (sender, _) = tokio::sync::watch::channel(false);
+        Self {
+            requested: AtomicBool::new(false),
+            claimed: AtomicBool::new(false),
+            sender,
+        }
+    }
+
+    /// Claims the one UI-initiated shutdown request.
+    pub fn claim(&self) -> bool {
+        if self.requested.load(Ordering::SeqCst) {
+            return false;
+        }
+        !self.claimed.swap(true, Ordering::SeqCst)
+    }
+
+    /// Signals every shutdown waiter and the watchdog.
+    pub fn trigger(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+        self.sender.send_replace(true);
+    }
+
+    pub async fn wait(&self) {
+        let mut receiver = self.sender.subscribe();
+        loop {
+            if *receiver.borrow_and_update() {
+                return;
+            }
+            if receiver.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// How long graceful shutdown may take before the process is forced to exit.
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
 #[derive(Clone, serde::Serialize)]
 pub struct ActiveModel {
@@ -106,7 +162,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load or generate config.yaml in the standard directory
     let config = AppConfig::load_or_create(&config_path)?;
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let state = Arc::new(AppState {
         config: config.clone(),
         generation: Arc::new(tokio::sync::RwLock::new((&config.llm).into())),
@@ -115,7 +170,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         model_download: Arc::new(tokio::sync::Mutex::new(None)),
         runtime_server: Arc::new(tokio::sync::Mutex::new(None)),
         active_model: Arc::new(tokio::sync::Mutex::new(None)),
-        shutdown: Arc::new(tokio::sync::Mutex::new(Some(shutdown_tx))),
+        shutdown: Arc::new(Shutdown::new()),
     });
 
     // Build Axum router combining API routes, config, and static asset fallback
@@ -132,17 +187,102 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = open::that(format!("http://{}", addr));
     }
 
+    spawn_signal_bridge(state.clone());
+    spawn_shutdown_watchdog(state.clone());
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let serve_state = state.clone();
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = shutdown_rx.await;
+    .with_graceful_shutdown(async move {
+        serve_state.shutdown.wait().await;
     })
     .await?;
 
+    // The HTTP server has drained (or never started); make sure the managed
+    // llama.cpp process is confirmed stopped before the process exits.
+    tracing::info!("HTTP server stopped; stopping managed llama.cpp");
+    routes::runtime_server::stop_managed_server(&state).await;
+    tracing::info!("Strawberry Social shut down cleanly");
+
     Ok(())
+}
+
+fn spawn_signal_bridge(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        wait_for_termination_signal().await;
+        tracing::info!("Termination signal received; shutting down");
+        state.shutdown.trigger();
+    });
+}
+
+/// Forces the process to exit if a connection or handler prevents a graceful
+/// shutdown from completing. This is what guarantees that `cargo run` returns
+/// and that a launcher's terminal can close.
+fn spawn_shutdown_watchdog(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        state.shutdown.wait().await;
+        tokio::time::sleep(SHUTDOWN_GRACE_PERIOD).await;
+        tracing::warn!(
+            "Graceful shutdown did not finish within {}s; forcing exit",
+            SHUTDOWN_GRACE_PERIOD.as_secs()
+        );
+        routes::runtime_server::stop_managed_server(&state).await;
+        std::process::exit(0);
+    });
+}
+
+#[cfg(unix)]
+async fn wait_for_termination_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut terminate = signal(SignalKind::terminate()).ok();
+    let mut hangup = signal(SignalKind::hangup()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = recv_unix_signal(&mut terminate) => {}
+        _ = recv_unix_signal(&mut hangup) => {}
+    }
+}
+
+#[cfg(unix)]
+async fn recv_unix_signal(signal: &mut Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(windows)]
+async fn wait_for_termination_signal() {
+    use tokio::signal::windows;
+
+    let mut close = windows::ctrl_close().ok();
+    let mut shutdown = windows::ctrl_shutdown().ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            match close.as_mut() {
+                Some(signal) => { signal.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+        _ = async {
+            match shutdown.as_mut() {
+                Some(signal) => { signal.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn wait_for_termination_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn migrate_missing_data(
@@ -203,5 +343,29 @@ async fn static_handler(uri: Uri) -> impl IntoResponse {
                     .unwrap()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_is_single_use_and_wakes_waiters() {
+        let shutdown = Arc::new(Shutdown::new());
+        let waiter = {
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move { shutdown.wait().await })
+        };
+
+        assert!(shutdown.claim());
+        assert!(!shutdown.claim());
+
+        shutdown.trigger();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("shutdown waiter should be notified")
+            .expect("shutdown waiter task");
+        assert!(!shutdown.claim());
     }
 }

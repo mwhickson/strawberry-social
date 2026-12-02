@@ -195,6 +195,21 @@ async fn start_server(
     if let Some(parent) = server_path.parent() {
         command.env("LD_LIBRARY_PATH", parent);
     }
+    // If Strawberry Social dies without unwinding (for example, it is killed),
+    // ask the kernel to terminate llama-server as well. The normal shutdown
+    // path still stops the child explicitly and waits for it.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() == 1 {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
 
     let child = command.spawn().map_err(|error| {
         ServerError(
@@ -217,18 +232,43 @@ async fn start_server(
 async fn stop_server(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ServerActionResponse>, ServerError> {
-    let mut process = state.runtime_server.lock().await;
-    if let Some(mut child) = process.take() {
-        if child.try_wait().map_err(ServerError::internal)?.is_none() {
-            child.kill().await.map_err(ServerError::internal)?;
-        }
-        let _ = child.wait().await;
-        *state.active_model.lock().await = None;
-    }
+    stop_managed_server(&state).await;
     Ok(Json(ServerActionResponse {
         state: "offline",
         detail: "The managed llama.cpp server is stopped.".into(),
     }))
+}
+
+/// Stops the managed llama-server and waits for it to exit. Safe to call more
+/// than once and from both the request handler and the shutdown watchdog.
+pub(crate) async fn stop_managed_server(state: &AppState) {
+    let mut process = state.runtime_server.lock().await;
+    let Some(mut child) = process.take() else {
+        return;
+    };
+    tracing::info!("Stopping managed llama.cpp server");
+    match child.try_wait() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            if let Err(error) = child.start_kill() {
+                tracing::warn!(%error, "Could not send termination signal to llama.cpp");
+            }
+            match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Could not wait for llama.cpp to exit");
+                }
+                Err(_) => {
+                    tracing::warn!("Timed out waiting for llama.cpp to exit");
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not inspect llama.cpp before stopping it");
+        }
+    }
+    *state.active_model.lock().await = None;
+    tracing::info!("Managed llama.cpp server stopped");
 }
 
 fn installed_server_path(data_dir: &Path) -> Result<PathBuf, ServerError> {
@@ -320,5 +360,41 @@ impl ServerError {
 impl IntoResponse for ServerError {
     fn into_response(self) -> axum::response::Response {
         (self.0, self.1).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_state;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_managed_server_kills_the_child_and_clears_state() {
+        let (_temp, state) = test_state("http://127.0.0.1:1234/v1");
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id().expect("child pid");
+        *state.runtime_server.lock().await = Some(child);
+        *state.active_model.lock().await = Some(crate::ActiveModel {
+            repo_id: "owner/repo".into(),
+            model_file: "model.gguf".into(),
+            mmproj_file: None,
+        });
+
+        stop_managed_server(&state).await;
+        stop_managed_server(&state).await;
+
+        assert!(state.runtime_server.lock().await.is_none());
+        assert!(state.active_model.lock().await.is_none());
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .expect("check child process")
+            .success();
+        assert!(!alive, "managed child should no longer be running");
     }
 }

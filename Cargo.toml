@@ -8,7 +8,7 @@ description = "Lightweight, local-first LLM character chat client"
 [dependencies]
 # Web Framework & Async Runtime
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
-tokio = { version = "1.38", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.38", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 rust-embed = "8.4"
 
 # Serialization & Config
@@ -38,6 +38,9 @@ rand = "0.8"
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 flate2 = "1.0"
 tar = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

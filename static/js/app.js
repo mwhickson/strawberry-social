@@ -93,7 +93,10 @@ function bindApplicationControls() {
         setApplicationStatus("closing", "Closing…");
         status.textContent = "Closing…";
         try {
-            const response = await fetch("/api/application/shutdown", { method: "POST" });
+            const response = await fetch("/api/application/shutdown", {
+                method: "POST",
+                headers: { "X-Strawberry-Shutdown": "1" }
+            });
             if (!response.ok) throw new Error(await response.text());
             setApplicationStatus("closing", "Closing app");
         } catch (error) {

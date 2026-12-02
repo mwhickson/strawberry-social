@@ -11,7 +11,7 @@ use axum::{
     Router,
 };
 use serde_json::Value;
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -54,7 +54,6 @@ pub(crate) fn test_state(api_base_url: &str) -> (TempDir, Arc<AppState>) {
 
     let config = test_config(api_base_url);
     let generation = (&config.llm).into();
-    let (shutdown_tx, _) = tokio::sync::oneshot::channel();
     let state = Arc::new(AppState {
         config,
         generation: Arc::new(tokio::sync::RwLock::new(generation)),
@@ -63,7 +62,7 @@ pub(crate) fn test_state(api_base_url: &str) -> (TempDir, Arc<AppState>) {
         model_download: Arc::new(tokio::sync::Mutex::new(None)),
         runtime_server: Arc::new(tokio::sync::Mutex::new(None)),
         active_model: Arc::new(tokio::sync::Mutex::new(None)),
-        shutdown: Arc::new(tokio::sync::Mutex::new(Some(shutdown_tx))),
+        shutdown: Arc::new(crate::Shutdown::new()),
     });
     (temp_dir, state)
 }
@@ -213,13 +212,6 @@ pub(crate) fn request_body(request: &str) -> Value {
         .expect("request has header terminator")
         + 4;
     serde_json::from_str(&request[start..]).expect("request body is JSON")
-}
-
-pub(crate) fn loopback_connect_info(
-    port: u16,
-    ip: [u8; 4],
-) -> axum::extract::ConnectInfo<SocketAddr> {
-    axum::extract::ConnectInfo(SocketAddr::from((ip, port)))
 }
 
 /// Writes a data directory marker used by the runtime_info module.
